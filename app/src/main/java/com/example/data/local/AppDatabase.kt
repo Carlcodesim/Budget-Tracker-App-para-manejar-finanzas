@@ -65,6 +65,14 @@ abstract class AppDatabase : RoomDatabase() {
          * must not race or overlap with a live Room instance.
          */
         fun hasInstance(): Boolean = INSTANCE != null
+        internal fun closeInstanceForTests() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
+                INSTANCE_PATH = null
+            }
+        }
+
 
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
