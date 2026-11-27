@@ -10,6 +10,8 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Coordinates strict recovery:
@@ -44,6 +46,8 @@ object StrictRecoveryCoordinator {
 
     @Volatile
     private var pendingAuthorization: PendingAuthorization? = null
+
+    private val jsonRestoreMutex = Mutex()
 
     sealed interface PreparationResult {
         data class ReadyForAuthorization(
@@ -240,8 +244,7 @@ object StrictRecoveryCoordinator {
      * record round-trip, then validates and audits a separate snapshot.
      * This only prepares evidence; it never grants normal database access.
      */
-    @Synchronized
-    suspend fun prepareJsonRestore(context: Context, jsonString: String): PreparationResult {
+    suspend fun prepareJsonRestore(context: Context, jsonString: String): PreparationResult = jsonRestoreMutex.withLock {
         pendingAuthorization = null
         val appContext = context.applicationContext
         if (DatabaseAccessGate.isNormalAccessAllowed() || AppDatabase.hasInstance()) {
@@ -309,6 +312,7 @@ object StrictRecoveryCoordinator {
         } finally {
             stagedDatabase?.close()
         }
+    }
     }
     /**
      * Must only be called from the user's explicit confirmation action.
