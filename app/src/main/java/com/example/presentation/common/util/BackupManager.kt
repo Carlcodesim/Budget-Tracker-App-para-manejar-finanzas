@@ -511,13 +511,18 @@ object BackupManager {
         context: Context,
         db: AppDatabase,
         jsonString: String,
-        applyAppPreferences: Boolean = false
+        applyAppPreferences: Boolean = false,
+        allowConcurrentIsolatedStaging: Boolean = false
     ): Int {
-        // JSON restore is a recovery operation, never a write path for the live database.
-        // A staged recovery Room instance is allowed only while the normal access gate is closed
-        // and the app's singleton database has not been opened in this process.
-        check(!DatabaseAccessGate.isNormalAccessAllowed() && !AppDatabase.hasInstance()) {
-            "La restauración JSON está bloqueada mientras la base activa está abierta. Usa el proceso de recuperación aislada."
+        // Normal restore remains fail-closed. The opt-in staging path is accepted
+        // only for a distinct UUID-scoped database under private recovery/bootstrap.
+        val safeIsolatedStaging = allowConcurrentIsolatedStaging &&
+            AppDatabase.isPrivateIsolatedStagingDatabase(context, db)
+        check(
+            if (allowConcurrentIsolatedStaging) safeIsolatedStaging
+            else !DatabaseAccessGate.isNormalAccessAllowed() && !AppDatabase.hasInstance()
+        ) {
+            "La restauración JSON solo puede escribir en una base temporal privada y aislada."
         }
         val rootJson = JSONObject(jsonString)
         validateBackupForImport(rootJson)
