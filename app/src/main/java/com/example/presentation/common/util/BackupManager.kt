@@ -274,9 +274,9 @@ object BackupManager {
                 throw IllegalArgumentException("El respaldo está incompleto: falta la lista backup.$name.")
             }
         }
-        if (!root.has("preferences") || root.isNull("preferences") || root.opt("preferences") !is JSONObject) {
-            throw IllegalArgumentException("El respaldo está incompleto: falta el objeto backup.preferences.")
-        }
+        // Preferences were added after some version-1 exports were already in use.
+        // A missing preferences object is valid legacy data: financial records are restored,
+        // while app settings remain untouched. If present, preferences are validated below.
 
         validateRecords(root, "accounts") { record, path ->
             requiredString(record, "name", path)
