@@ -90,7 +90,11 @@ object BackupManager {
     /**
      * Exporta todos los datos relevantes de la base de datos a un String JSON estructurado.
      */
-    suspend fun exportFullBackupJson(context: Context, db: AppDatabase): String {
+    suspend fun exportFullBackupJson(
+        context: Context,
+        db: AppDatabase,
+        updateLastBackupTimestamp: Boolean = true
+    ): String {
         val accounts = db.accountDao().getAllAccounts().first()
         val categories = db.categoryDao().getAllCategories().first()
         val transactions = db.transactionDao().getAllTransactions().first()
@@ -238,8 +242,11 @@ object BackupManager {
         }
         rootJson.put("businesses", businessesArray)
 
-        // Actualizar sello de fecha de último respaldo
-        setLastBackupTimestamp(context, System.currentTimeMillis())
+        // Internal recovery verification must not mutate user preferences.
+        // Normal user-triggered exports keep the historical timestamp behavior.
+        if (updateLastBackupTimestamp) {
+            setLastBackupTimestamp(context, System.currentTimeMillis())
+        }
 
         return rootJson.toString(2)
     }
