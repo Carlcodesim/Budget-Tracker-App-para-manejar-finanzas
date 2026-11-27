@@ -244,6 +244,132 @@ object StrictRecoveryCoordinator {
      * record round-trip, then validates and audits a separate snapshot.
      * This only prepares evidence; it never grants normal database access.
      */
+    /**
+     * Cold-start phase for a previously staged JSON restore. The caller must
+     * supply the staging ID shown by the explicit restore flow. This method
+     * rechecks the durable manifest and database hash, then snapshots,
+     * validates and audits a separate copy. It never activates Room.
+     */
+    @Synchronized
+    fun prepareStagedJsonRestore(context: Context, stagingId: String): PreparationResult {
+        pendingAuthorization = null
+        val appContext = context.applicationContext
+        if (!stagingId.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+            return PreparationResult.Blocked("JSON_STAGING_ID_INVALID", "El identificador de la copia temporal no es válido.")
+        }
+        if (DatabaseAccessGate.isNormalAccessAllowed() || AppDatabase.hasInstance()) {
+            return PreparationResult.Blocked("ROOM_NOT_QUIESCED", "La evaluación requiere iniciar con Room cerrado y el acceso normal bloqueado.")
+        }
+
+        return try {
+            val bootstrapRoot = File(appContext.filesDir, "recovery/bootstrap").canonicalFile
+            val workspaceRaw = File(bootstrapRoot, stagingId)
+            val databaseRaw = File(workspaceRaw, "database.sqlite")
+            val manifestRaw = File(workspaceRaw, "staging-manifest.properties")
+            if (java.nio.file.Files.isSymbolicLink(workspaceRaw.toPath()) ||
+                java.nio.file.Files.isSymbolicLink(databaseRaw.toPath()) ||
+                java.nio.file.Files.isSymbolicLink(manifestRaw.toPath())
+            ) {
+                return PreparationResult.Blocked("JSON_STAGING_SYMLINK_REJECTED", "La copia temporal contiene una ruta no permitida.")
+            }
+
+            val workspace = workspaceRaw.canonicalFile
+            val databaseFile = databaseRaw.canonicalFile
+            val manifestFile = manifestRaw.canonicalFile
+            if (!workspace.path.startsWith(bootstrapRoot.path + File.separator) ||
+                workspace.name != stagingId ||
+                databaseFile.parentFile != workspace ||
+                databaseFile.name != "database.sqlite" ||
+                manifestFile.parentFile != workspace ||
+                manifestFile.name != "staging-manifest.properties" ||
+                !databaseFile.isFile || databaseFile.length() <= 0L ||
+                !manifestFile.isFile
+            ) {
+                return PreparationResult.Blocked("JSON_STAGING_PATH_INVALID", "No se encontró una copia temporal privada y completa.")
+            }
+
+            val manifest = readProperties(manifestFile)
+            val sourceHash = sha256(databaseFile)
+            if (manifest.getProperty("format") != "INSERC_JSON_STAGING_MANIFEST_1" ||
+                manifest.getProperty("staging_id") != stagingId ||
+                manifest.getProperty("round_trip_verified") != "true" ||
+                manifest.getProperty("database_sha256") != sourceHash ||
+                manifest.getProperty("records_verified")?.toLongOrNull() == null
+            ) {
+                return PreparationResult.Blocked("JSON_STAGING_MANIFEST_INVALID", "La evidencia de preparación no coincide con la base temporal.")
+            }
+
+            val rawSnapshot = when (val copied = DatabaseSnapshotCopier.copyStagedRestoreDatabase(appContext, databaseFile)) {
+                is SnapshotCopyResult.Created -> copied
+                is SnapshotCopyResult.Rejected -> return PreparationResult.Blocked(
+                    copied.reasonCode,
+                    "No se pudo crear una copia independiente para validar el respaldo."
+                )
+            }
+            val validated = when (val result = DatabaseSnapshotValidator.validate(appContext, rawSnapshot)) {
+                is SnapshotValidationResult.Validated -> result
+                is SnapshotValidationResult.Rejected -> return PreparationResult.Blocked(
+                    result.reasonCode,
+                    "La copia independiente no superó la validación SQLite y Room."
+                )
+            }
+            val audited = when (val result = DatabaseFinancialConsistencyAuditor.audit(appContext, validated)) {
+                is DatabaseFinancialConsistencyAuditor.Result.Completed -> result
+                is DatabaseFinancialConsistencyAuditor.Result.Rejected -> return PreparationResult.Blocked(
+                    result.reasonCode,
+                    "No se pudo completar la auditoría financiera de solo lectura."
+                )
+            }
+            if (!audited.databaseUnchanged ||
+                audited.databaseSha256Before != audited.databaseSha256After ||
+                audited.roomAuthorized
+            ) {
+                return PreparationResult.Blocked(
+                    "JSON_RESTORE_AUDIT_EVIDENCE_NOT_SAFE",
+                    "La auditoría no produjo evidencia inmutable y sin autorización."
+                )
+            }
+            if (audited.issues.isNotEmpty()) {
+                return PreparationResult.ManualReviewRequired(
+                    audited.snapshotId,
+                    audited.issues.size,
+                    audited.issues.take(8).map { "${it.severity}: ${it.code} (${it.table} #${it.rowId})" }
+                )
+            }
+
+            val validatedDatabase = validated.validatedDatabaseFile.canonicalFile
+            val validatedWorkspace = validated.workspaceDirectory.canonicalFile
+            val validationRoot = File(appContext.filesDir, "recovery/validation").canonicalFile
+            if (!validatedWorkspace.path.startsWith(validationRoot.path + File.separator) ||
+                validatedDatabase.parentFile != validatedWorkspace ||
+                validatedDatabase.name != DATABASE_FILE_NAME ||
+                !validatedDatabase.isFile
+            ) {
+                return PreparationResult.Blocked("JSON_RESTORE_VALIDATED_PATH_INVALID", "La copia validada no está en la ubicación privada esperada.")
+            }
+
+            pendingAuthorization = PendingAuthorization(
+                snapshotId = validated.snapshotId,
+                workspace = validatedWorkspace,
+                databaseFile = validatedDatabase,
+                validationReport = validated.reportFile.canonicalFile,
+                financialReport = audited.reportFile.canonicalFile,
+                databaseSha256 = audited.databaseSha256After,
+                roomIdentityHash = validated.roomIdentityHash,
+                sourceDatabaseFile = databaseFile,
+                wasPreviouslyAuthorized = false,
+                restoredBackupJson = null
+            )
+            PreparationResult.ReadyForAuthorization(validated.snapshotId, audited.recordsExamined)
+        } catch (_: Exception) {
+            pendingAuthorization = null
+            PreparationResult.Blocked(
+                "JSON_RESTORE_COLD_START_PREPARATION_FAILED",
+                "No se pudo validar el respaldo temporal. La base activa y las preferencias actuales permanecen sin cambios."
+            )
+        }
+    }
+
     suspend fun prepareJsonRestore(context: Context, jsonString: String): PreparationResult = jsonRestoreMutex.withLock {
         pendingAuthorization = null
         val appContext = context.applicationContext
