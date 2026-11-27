@@ -1,6 +1,7 @@
 package com.example.data.recovery
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import com.example.data.local.AppDatabase
 import com.example.presentation.common.util.BackupManager
@@ -290,11 +291,14 @@ object StrictRecoveryCoordinator {
 
             val manifest = readProperties(manifestFile)
             val sourceHash = sha256(databaseFile)
+            val recordsVerified = manifest.getProperty("records_verified")?.toLongOrNull()
             if (manifest.getProperty("format") != "INSERC_JSON_STAGING_MANIFEST_1" ||
                 manifest.getProperty("staging_id") != stagingId ||
                 manifest.getProperty("round_trip_verified") != "true" ||
                 manifest.getProperty("database_sha256") != sourceHash ||
-                manifest.getProperty("records_verified")?.toLongOrNull() == null
+                recordsVerified == null ||
+                recordsVerified < 0L ||
+                recordsVerified != countPersistedRecords(databaseFile)
             ) {
                 return PreparationResult.Blocked("JSON_STAGING_MANIFEST_INVALID", "La evidencia de preparación no coincide con la base temporal.")
             }
@@ -600,6 +604,32 @@ object StrictRecoveryCoordinator {
     @Synchronized
     internal fun resetForTests() {
         pendingAuthorization = null
+    }
+
+    private fun countPersistedRecords(databaseFile: File): Long {
+        val database = SQLiteDatabase.openDatabase(
+            databaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        return try {
+            listOf(
+                "accounts",
+                "categories",
+                "transactions",
+                "reminders",
+                "savings_goals",
+                "recurring_expenses",
+                "businesses"
+            ).sumOf { table ->
+                database.rawQuery("SELECT COUNT(*) FROM $table", null).use { cursor ->
+                    check(cursor.moveToFirst()) { "Unable to count staged records in $table" }
+                    cursor.getLong(0)
+                }
+            }
+        } finally {
+            database.close()
+        }
     }
 
     private fun readProperties(file: File): Properties =
