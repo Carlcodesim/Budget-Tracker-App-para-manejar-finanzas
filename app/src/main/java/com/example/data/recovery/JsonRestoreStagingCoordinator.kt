@@ -6,6 +6,8 @@ import com.example.presentation.common.util.BackupManager
 import com.example.presentation.common.util.BackupRoundTripVerifier
 import java.io.File
 import java.security.MessageDigest
+import java.io.FileOutputStream
+import java.util.Properties
 import java.util.UUID
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -105,6 +107,25 @@ object JsonRestoreStagingCoordinator {
             }
 
             val digest = sha256(canonicalDatabase)
+            val manifest = Properties().apply {
+                setProperty("format", "INSERC_JSON_STAGING_MANIFEST_1")
+                setProperty("staging_id", stagingId)
+                setProperty("database_sha256", digest)
+                setProperty("records_verified", roundTrip.actualRecordCount.toString())
+                setProperty("round_trip_verified", "true")
+            }
+            val manifestFile = File(canonicalWorkspace, "staging-manifest.properties")
+            val temporaryManifest = File(canonicalWorkspace, "staging-manifest.properties.tmp")
+            FileOutputStream(temporaryManifest).use { output ->
+                manifest.store(output, "Verified isolated JSON restore staging")
+                output.fd.sync()
+            }
+            if (!temporaryManifest.renameTo(manifestFile) || !manifestFile.isFile) {
+                return@withLock Result.Blocked(
+                    "JSON_STAGING_MANIFEST_WRITE_FAILED",
+                    "No se pudo guardar la evidencia de preparación. No se conservará la copia temporal."
+                )
+            }
             keepWorkspace = true
             Result.Staged(
                 stagingId = stagingId,
