@@ -197,7 +197,7 @@ fun SettingsScreen(
                             val saved = JsonRestoreHandoff.save(context, staged.stagingId)
                             if (saved) {
                                 snackbarHostState.showSnackbar(
-                                    "Respaldo preparado y verificado (\u0024{staged.recordsVerified} registros). Cierra y vuelve a abrir la app para ejecutar la auditoría aislada. Todavía no se ha restaurado nada."
+                                    "Respaldo preparado y verificado (${staged.recordsVerified} registros). Cierra y vuelve a abrir la app para ejecutar la auditoría aislada. Todavía no se ha restaurado nada."
                                 )
                             } else {
                                 snackbarHostState.showSnackbar(
@@ -207,7 +207,7 @@ fun SettingsScreen(
                         }
                         is JsonRestoreStagingCoordinator.Result.Blocked -> {
                             snackbarHostState.showSnackbar(
-                                "Respaldo no preparado (\u0024{staged.reasonCode}). \u0024{staged.message}"
+                                "Respaldo no preparado (${staged.reasonCode}). ${staged.message}"
                             )
                         }
                     }
