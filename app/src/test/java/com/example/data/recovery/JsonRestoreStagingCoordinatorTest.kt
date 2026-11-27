@@ -172,6 +172,71 @@ class JsonRestoreStagingCoordinatorTest {
         assertFalse(AppDatabase.hasInstance())
     }
 
+
+    @Test
+    fun explicitAuthorizationActivatesOnlyTheAuditedJsonCopy() = runBlocking {
+        createRoomFixture(original)
+        val initial = StrictRecoveryCoordinator.prepare(context)
+        assertTrue("Expected initial safe preparation: $initial",
+            initial is StrictRecoveryCoordinator.PreparationResult.ReadyForAuthorization)
+        val initialAuthorization = StrictRecoveryCoordinator.authorizeAfterExplicitUserConfirmation(context)
+        assertTrue("Expected initial authorization: $initialAuthorization",
+            initialAuthorization is StrictRecoveryCoordinator.AuthorizationResult.Authorized)
+
+        val previousActive = (initialAuthorization as StrictRecoveryCoordinator.AuthorizationResult.Authorized)
+            .databaseFile.canonicalFile
+        val previousBytes = snapshotWithSidecars(previousActive)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val liveRoom = AppDatabase.getDatabase(context, scope)
+        liveRoom.accountDao().insertAccounts(
+            listOf(AccountEntity(9002, "Cuenta que debe quedar intacta", "CASH", 500.0, "#123456"))
+        )
+        val staged = JsonRestoreStagingCoordinator.stage(context, backupJson())
+        assertTrue("Expected isolated staging: $staged", staged is JsonRestoreStagingCoordinator.Result.Staged)
+        val stagingId = (staged as JsonRestoreStagingCoordinator.Result.Staged).stagingId
+
+        AppDatabase.closeInstanceForTests()
+        DatabaseAccessGate.resetForTests()
+        StrictRecoveryCoordinator.resetForTests()
+
+        val coldStart = StrictRecoveryCoordinator.prepareStagedJsonRestore(context, stagingId)
+        assertTrue("Expected cold-start audit: $coldStart",
+            coldStart is StrictRecoveryCoordinator.PreparationResult.ReadyForAuthorization)
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+        assertFalse(AppDatabase.hasInstance())
+
+        // No database is activated until this explicit confirmation call.
+        val activated = StrictRecoveryCoordinator.authorizeAfterExplicitUserConfirmation(context)
+        assertTrue("Explicit authorization should activate the audited snapshot: $activated",
+            activated is StrictRecoveryCoordinator.AuthorizationResult.Authorized)
+        val activeFile = (activated as StrictRecoveryCoordinator.AuthorizationResult.Authorized)
+            .databaseFile.canonicalFile
+        assertNotEquals(previousActive, activeFile)
+        assertTrue(DatabaseAccessGate.isNormalAccessAllowed())
+        assertEquals(previousBytes, snapshotWithSidecars(previousActive))
+
+        val activeDb = SQLiteDatabase.openDatabase(activeFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            val restoredCount = activeDb.rawQuery(
+                "SELECT COUNT(*) FROM accounts WHERE id = 101 AND name = 'Cuenta del respaldo'",
+                null
+            ).use { assertTrue(it.moveToFirst()); it.getInt(0) }
+            val previousCount = activeDb.rawQuery(
+                "SELECT COUNT(*) FROM accounts WHERE id = 9002",
+                null
+            ).use { assertTrue(it.moveToFirst()); it.getInt(0) }
+            assertEquals(1, restoredCount)
+            assertEquals(0, previousCount)
+        } finally {
+            activeDb.close()
+        }
+
+        val registered = ActiveDatabaseCopyRegistry.sourceForNextValidation(context)
+        assertTrue(registered is ActiveDatabaseCopyRegistry.Source.PreviouslyActivatedCopy)
+        assertEquals(activeFile, (registered as ActiveDatabaseCopyRegistry.Source.PreviouslyActivatedCopy).file.canonicalFile)
+    }
+
     private fun backupJson(): String = JSONObject().apply {
         put("version", 1)
         put("accounts", JSONArray().put(JSONObject().apply {
