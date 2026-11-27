@@ -237,6 +237,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal fun isPrivateIsolatedStagingDatabase(context: Context, database: AppDatabase): Boolean {
+            return try {
+                val appContext = context.applicationContext
+                val databasePath = database.openHelper.writableDatabase.path ?: return false
+                val candidate = File(databasePath).canonicalFile
+                val bootstrapRoot = File(appContext.filesDir, "recovery/bootstrap").canonicalFile
+                val livePath = INSTANCE_PATH?.let { File(it).canonicalFile }
+                !java.nio.file.Files.isSymbolicLink(candidate.toPath()) &&
+                    candidate.path.startsWith(bootstrapRoot.path + File.separator) &&
+                    candidate.name == "database.sqlite" &&
+                    candidate.parentFile?.name?.matches(Regex("^[0-9a-fA-F-]{36}$")) == true &&
+                    candidate != livePath
+            } catch (_: Exception) {
+                false
+            }
+        }
+
         internal fun createFreshDatabaseForRecovery(context: Context, databaseFile: File): Boolean {
             if (hasInstance() || DatabaseAccessGate.isNormalAccessAllowed()) return false
             return try {
