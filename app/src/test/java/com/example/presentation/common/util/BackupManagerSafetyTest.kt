@@ -27,6 +27,29 @@ import com.example.util.BudgetCycleManager
 class BackupManagerSafetyTest {
 
     @Test
+    fun internalExportDoesNotChangeLastBackupTimestamp() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val originalTimestamp = 1700000000000L
+
+        try {
+            BackupManager.setLastBackupTimestamp(context, originalTimestamp)
+
+            BackupManager.exportFullBackupJson(
+                context = context,
+                db = db,
+                updateLastBackupTimestamp = false
+            )
+
+            assertEquals(originalTimestamp, BackupManager.getLastBackupTimestamp(context))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun exportedJsonIncludesBusinesses() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
