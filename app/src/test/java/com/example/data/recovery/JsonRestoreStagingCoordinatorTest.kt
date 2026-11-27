@@ -129,6 +129,19 @@ class JsonRestoreStagingCoordinatorTest {
         }
 
         assertFalse("La ruta original no debe usarse como destino", stagedFile == original.canonicalFile)
+
+        // Simulate process death/restart: Room is closed and the in-memory permit is gone.
+        AppDatabase.closeInstanceForTests()
+        DatabaseAccessGate.resetForTests()
+        StrictRecoveryCoordinator.resetForTests()
+
+        val coldStart = StrictRecoveryCoordinator.prepareStagedJsonRestore(context, result.stagingId)
+        assertTrue("Expected cold-start SQLite validation and financial audit: $coldStart",
+            coldStart is StrictRecoveryCoordinator.PreparationResult.ReadyForAuthorization)
+        assertFalse("Preparing a restore must not authorize normal database access",
+            DatabaseAccessGate.isNormalAccessAllowed())
+        assertFalse("Preparing a restore must not open the active Room singleton",
+            AppDatabase.hasInstance())
     }
 
     private fun backupJson(): String = JSONObject().apply {
