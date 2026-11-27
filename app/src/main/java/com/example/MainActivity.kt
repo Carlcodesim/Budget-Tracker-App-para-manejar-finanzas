@@ -30,6 +30,7 @@ import com.example.data.recovery.DatabaseAccessGate
 import com.example.data.recovery.ActiveDatabaseCopyRegistry
 import com.example.data.recovery.DatabaseStartupState
 import com.example.data.recovery.StrictRecoveryCoordinator
+import com.example.data.recovery.JsonRestoreHandoff
 import com.example.presentation.common.components.PinLockScreen
 import com.example.presentation.common.util.SecurityManager
 import com.example.presentation.navigation.AppNavigation
@@ -78,6 +79,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             var readyForAuthorization by remember { mutableStateOf(false) }
+            var isStagedRestore by remember { mutableStateOf(false) }
             var reviewFindings by remember { mutableStateOf(emptyList<String>()) }
             var correctPin by remember { mutableStateOf(SecurityManager.getPin(this) ?: "") }
             var isUnlocked by remember {
@@ -88,6 +90,37 @@ class MainActivity : ComponentActivity() {
             // revalidate the registered generation before restoring the in-memory gate.
             LaunchedEffect(Unit) {
                 if (DatabaseAccessGate.isNormalAccessAllowed()) return@LaunchedEffect
+
+                // A staged JSON backup takes priority over revalidating the currently
+                // active copy. The staging ID is only a handoff; the manifest, hash,
+                // SQLite structure and financial consistency are rechecked cold.
+                val stagedId = withContext(Dispatchers.IO) {
+                    JsonRestoreHandoff.read(this@MainActivity)
+                }
+                if (stagedId != null) {
+                    isStagedRestore = true
+                    isWorking = true
+                    statusMessage = "Auditando el respaldo temporal. La base actual todavía no se ha reemplazado."
+                    val stagedPreparation = withContext(Dispatchers.IO) {
+                        StrictRecoveryCoordinator.prepareStagedJsonRestore(this@MainActivity, stagedId)
+                    }
+                    when (stagedPreparation) {
+                        is StrictRecoveryCoordinator.PreparationResult.ReadyForAuthorization -> {
+                            readyForAuthorization = true
+                            statusMessage = "El respaldo superó la validación y la auditoría financiera. Se revisaron ${stagedPreparation.recordsExamined} registros. La base actual sigue intacta. Solo se activará si lo confirmas."
+                        }
+                        is StrictRecoveryCoordinator.PreparationResult.ManualReviewRequired -> {
+                            reviewFindings = stagedPreparation.sampleFindings
+                            statusMessage = "La auditoría encontró ${stagedPreparation.issueCount} observaciones. No se habilitará la restauración automática; los datos se conservan para revisión."
+                        }
+                        is StrictRecoveryCoordinator.PreparationResult.Blocked -> {
+                            statusMessage = "El respaldo temporal no pasó la revisión (${stagedPreparation.reasonCode}). ${stagedPreparation.message} La base actual permanece protegida."
+                        }
+                    }
+                    isWorking = false
+                    return@LaunchedEffect
+                }
+
                 val registeredSource = withContext(Dispatchers.IO) {
                     ActiveDatabaseCopyRegistry.sourceForNextValidation(this@MainActivity)
                 }
@@ -138,6 +171,7 @@ class MainActivity : ComponentActivity() {
                         isWorking = isWorking,
                         readyForAuthorization = readyForAuthorization,
                         reviewFindings = reviewFindings,
+                        showPrepareButton = !isStagedRestore,
                         onPrepare = {
                             scope.launch {
                                 isWorking = true
@@ -175,7 +209,18 @@ class MainActivity : ComponentActivity() {
                                             app.startDatabaseDependentServicesAfterAuthorization()
                                         }
                                         readyForAuthorization = false
-                                        statusMessage = "La copia validada fue activada. La base original se conserva sin cambios."
+                                        if (isStagedRestore) {
+                                            val handoffCleared = withContext(Dispatchers.IO) {
+                                                JsonRestoreHandoff.clear(this@MainActivity)
+                                            }
+                                            statusMessage = if (handoffCleared) {
+                                                "El respaldo confirmado fue activado. La base anterior se conserva sin cambios y tus preferencias actuales se mantienen."
+                                            } else {
+                                                "El respaldo fue activado, pero no se pudo limpiar el aviso temporal. No vuelvas a importar el archivo; la base activada ya está registrada."
+                                            }
+                                        } else {
+                                            statusMessage = "La copia validada fue activada. La base original se conserva sin cambios."
+                                        }
                                     }
                                     is StrictRecoveryCoordinator.AuthorizationResult.Rejected -> {
                                         statusMessage = "No se autorizó el acceso: ${result.reasonCode}. La protección continúa activa."
@@ -213,6 +258,7 @@ private fun StrictRecoveryProtectionScreen(
     isWorking: Boolean,
     readyForAuthorization: Boolean,
     reviewFindings: List<String>,
+    showPrepareButton: Boolean,
     onPrepare: () -> Unit,
     onAuthorize: () -> Unit
 ) {
@@ -247,12 +293,14 @@ private fun StrictRecoveryProtectionScreen(
             if (isWorking) {
                 CircularProgressIndicator()
             } else {
-                Button(
-                    onClick = onPrepare,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !readyForAuthorization
-                ) {
-                    Text("Evaluar una copia aislada")
+                if (showPrepareButton) {
+                    Button(
+                        onClick = onPrepare,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !readyForAuthorization
+                    ) {
+                        Text("Evaluar una copia aislada")
+                    }
                 }
                 if (readyForAuthorization) {
                     Spacer(Modifier.height(10.dp))
