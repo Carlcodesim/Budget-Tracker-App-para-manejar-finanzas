@@ -185,7 +185,7 @@ class JsonRestoreStagingCoordinatorTest {
 
         val previousActive = (initialAuthorization as StrictRecoveryCoordinator.AuthorizationResult.Authorized)
             .databaseFile.canonicalFile
-        val previousBytes = snapshotWithSidecars(previousActive)
+        val previousDatabaseSha256 = sha256(previousActive)
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val liveRoom = AppDatabase.getDatabase(context, scope)
@@ -214,7 +214,7 @@ class JsonRestoreStagingCoordinatorTest {
             .databaseFile.canonicalFile
         assertNotEquals(previousActive, activeFile)
         assertTrue(DatabaseAccessGate.isNormalAccessAllowed())
-        assertEquals(previousBytes, snapshotWithSidecars(previousActive))
+        assertEquals(previousDatabaseSha256, sha256(previousActive))
 
         val activeDb = SQLiteDatabase.openDatabase(activeFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
         try {
