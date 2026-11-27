@@ -313,7 +313,6 @@ object StrictRecoveryCoordinator {
             stagedDatabase?.close()
         }
     }
-    }
     /**
      * Must only be called from the user's explicit confirmation action.
      * No evidence is retained across process restarts.
