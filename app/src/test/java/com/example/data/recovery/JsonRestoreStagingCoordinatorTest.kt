@@ -142,6 +142,34 @@ class JsonRestoreStagingCoordinatorTest {
             DatabaseAccessGate.isNormalAccessAllowed())
         assertFalse("Preparing a restore must not open the active Room singleton",
             AppDatabase.hasInstance())
+
+        // A manifest with a fabricated record count must fail closed.
+        val manifestFile = File(stagedFile.parentFile, "staging-manifest.properties")
+        val validManifest = manifestFile.readText()
+        val tamperedCount = validManifest.replace(
+            Regex("(?m)^records_verified=.*$"),
+            "records_verified=999"
+        )
+        assertNotEquals(validManifest, tamperedCount)
+        manifestFile.writeText(tamperedCount)
+        StrictRecoveryCoordinator.resetForTests()
+        val invalidManifest = StrictRecoveryCoordinator.prepareStagedJsonRestore(context, result.stagingId)
+        assertTrue("A fabricated manifest record count must be rejected: $invalidManifest",
+            invalidManifest is StrictRecoveryCoordinator.PreparationResult.Blocked)
+        assertEquals("JSON_STAGING_MANIFEST_INVALID",
+            (invalidManifest as StrictRecoveryCoordinator.PreparationResult.Blocked).reasonCode)
+
+        // Restore the authentic manifest, then alter the staged database bytes.
+        manifestFile.writeText(validManifest)
+        stagedFile.appendBytes(byteArrayOf(0x42, 0x41, 0x44))
+        StrictRecoveryCoordinator.resetForTests()
+        val changedDatabase = StrictRecoveryCoordinator.prepareStagedJsonRestore(context, result.stagingId)
+        assertTrue("A changed staged database must be rejected: $changedDatabase",
+            changedDatabase is StrictRecoveryCoordinator.PreparationResult.Blocked)
+        assertEquals("JSON_STAGING_MANIFEST_INVALID",
+            (changedDatabase as StrictRecoveryCoordinator.PreparationResult.Blocked).reasonCode)
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+        assertFalse(AppDatabase.hasInstance())
     }
 
     private fun backupJson(): String = JSONObject().apply {
