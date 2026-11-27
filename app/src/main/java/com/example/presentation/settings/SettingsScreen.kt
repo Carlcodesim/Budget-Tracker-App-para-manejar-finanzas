@@ -26,6 +26,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,8 @@ import com.example.presentation.common.components.GoogleWalletLogoIcon
 import com.example.presentation.common.components.ConfirmDeleteDialog
 import com.example.presentation.common.util.IconHelper
 import com.example.presentation.common.util.BackupManager
+import com.example.data.recovery.JsonRestoreStagingCoordinator
+import com.example.data.recovery.JsonRestoreHandoff
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FileDownload
@@ -170,6 +174,47 @@ fun SettingsScreen(
                     snackbarHostState.showSnackbar("¡Copia de seguridad completa (JSON) exportada con éxito!")
                 } catch (e: Exception) {
                     snackbarHostState.showSnackbar("Error al crear copia de seguridad: ${e.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                try {
+                    val jsonString = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
+                    }
+                    val staged = withContext(Dispatchers.IO) {
+                        JsonRestoreStagingCoordinator.stage(context, jsonString)
+                    }
+                    when (staged) {
+                        is JsonRestoreStagingCoordinator.Result.Staged -> {
+                            val saved = JsonRestoreHandoff.save(context, staged.stagingId)
+                            if (saved) {
+                                snackbarHostState.showSnackbar(
+                                    "Respaldo preparado y verificado (\u0024{staged.recordsVerified} registros). Cierra y vuelve a abrir la app para ejecutar la auditoría aislada. Todavía no se ha restaurado nada."
+                                )
+                            } else {
+                                snackbarHostState.showSnackbar(
+                                    "El respaldo se preparó, pero no se pudo guardar el aviso de recuperación. No reinicies la app; la base activa sigue intacta."
+                                )
+                            }
+                        }
+                        is JsonRestoreStagingCoordinator.Result.Blocked -> {
+                            snackbarHostState.showSnackbar(
+                                "Respaldo no preparado (\u0024{staged.reasonCode}). \u0024{staged.message}"
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    snackbarHostState.showSnackbar(
+                        "No se pudo leer o preparar el respaldo. La base activa no fue modificada."
+                    )
                 }
             }
         }
@@ -1185,14 +1230,14 @@ fun SettingsScreen(
                         Text("Crear Respaldo Completo (JSON)", fontWeight = FontWeight.Bold)
                     }
 
-                    // La restauración JSON se habilitará cuando el flujo aislado
-                    // complete importación, auditoría y autorización explícita.
                     OutlinedButton(
                         onClick = {
-                            coroutineScope.launch {
-                                snackbarHostState.showSnackbar(
-                                    "La restauración está temporalmente protegida. No se modificó tu base de datos."
-                                )
+                            try {
+                                importJsonLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
+                            } catch (e: Exception) {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("No se pudo abrir el selector de respaldos.")
+                                }
                             }
                         },
                         modifier = Modifier
@@ -1203,7 +1248,7 @@ fun SettingsScreen(
                     ) {
                         Icon(imageVector = Icons.Default.FileDownload, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Restaurar Datos desde Respaldo (JSON)", fontWeight = FontWeight.Bold)
+                        Text("Preparar Restauración desde JSON", fontWeight = FontWeight.Bold)
                     }
 
                     // Botón 3: Exportar Historial en CSV
