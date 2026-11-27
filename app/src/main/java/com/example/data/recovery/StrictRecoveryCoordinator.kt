@@ -1,7 +1,10 @@
 package com.example.data.recovery
 
 import android.content.Context
+import androidx.room.Room
 import com.example.data.local.AppDatabase
+import com.example.presentation.common.util.BackupManager
+import com.example.presentation.common.util.BackupRoundTripVerifier
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -35,7 +38,8 @@ object StrictRecoveryCoordinator {
         val databaseSha256: String,
         val roomIdentityHash: String,
         val sourceDatabaseFile: File,
-        val wasPreviouslyAuthorized: Boolean
+        val wasPreviouslyAuthorized: Boolean,
+        val restoredBackupJson: String? = null
     )
 
     @Volatile
@@ -60,7 +64,7 @@ object StrictRecoveryCoordinator {
     }
 
     sealed interface AuthorizationResult {
-        data class Authorized(val databaseFile: File) : AuthorizationResult
+        data class Authorized(val databaseFile: File, val preferencesApplied: Boolean = true) : AuthorizationResult
         data class Rejected(val reasonCode: String) : AuthorizationResult
     }
 
@@ -232,6 +236,81 @@ object StrictRecoveryCoordinator {
     }
 
     /**
+     * Imports a JSON backup into a new private Room database, verifies an exact
+     * record round-trip, then validates and audits a separate snapshot.
+     * This only prepares evidence; it never grants normal database access.
+     */
+    @Synchronized
+    suspend fun prepareJsonRestore(context: Context, jsonString: String): PreparationResult {
+        pendingAuthorization = null
+        val appContext = context.applicationContext
+        if (DatabaseAccessGate.isNormalAccessAllowed() || AppDatabase.hasInstance()) {
+            return PreparationResult.Blocked("ROOM_NOT_QUIESCED", "Cierra y libera cualquier instancia de Room antes de preparar el respaldo.")
+        }
+        var stagedDatabase: AppDatabase? = null
+        var stagedFile: File? = null
+        return try {
+            org.json.JSONObject(jsonString)
+            val restoreId = UUID.randomUUID().toString()
+            val stagedDirectory = File(appContext.filesDir, "recovery/bootstrap/$restoreId")
+            val candidate = File(stagedDirectory, "database.sqlite")
+            if (!AppDatabase.createFreshDatabaseForRecovery(appContext, candidate)) {
+                return PreparationResult.Blocked("JSON_RESTORE_WORKSPACE_FAILED", "No se pudo crear la base temporal aislada. La base original permanece intacta.")
+            }
+            stagedFile = candidate.canonicalFile
+            val staged = Room.databaseBuilder(appContext, AppDatabase::class.java, stagedFile.absolutePath).build()
+            stagedDatabase = staged
+            BackupManager.importBackupFromJson(appContext, staged, jsonString, applyAppPreferences = false)
+            val stagedExport = BackupManager.exportFullBackupJson(appContext, staged, updateLastBackupTimestamp = false)
+            val roundTrip = BackupRoundTripVerifier.verify(jsonString, stagedExport)
+            if (!roundTrip.isExact) {
+                return PreparationResult.Blocked("JSON_RESTORE_ROUND_TRIP_MISMATCH", "La copia temporal no conserva exactamente todos los registros (${roundTrip.mismatches.size} diferencias). No se autorizó.")
+            }
+            staged.close()
+            stagedDatabase = null
+            val copyResult = DatabaseSnapshotCopier.copyStagedRestoreDatabase(appContext, checkNotNull(stagedFile))
+            val rawSnapshot = when (copyResult) {
+                is SnapshotCopyResult.Created -> copyResult
+                is SnapshotCopyResult.Rejected -> return PreparationResult.Blocked(copyResult.reasonCode, "No se pudo crear una copia verificable del respaldo temporal.")
+            }
+            val validated = when (val validation = DatabaseSnapshotValidator.validate(appContext, rawSnapshot)) {
+                is SnapshotValidationResult.Validated -> validation
+                is SnapshotValidationResult.Rejected -> return PreparationResult.Blocked(validation.reasonCode, "El respaldo importado no superó la validación SQLite y Room.")
+            }
+            val audited = when (val audit = DatabaseFinancialConsistencyAuditor.audit(appContext, validated)) {
+                is DatabaseFinancialConsistencyAuditor.Result.Completed -> audit
+                is DatabaseFinancialConsistencyAuditor.Result.Rejected -> return PreparationResult.Blocked(audit.reasonCode, "La auditoría financiera del respaldo no pudo completarse.")
+            }
+            if (!audited.databaseUnchanged || audited.databaseSha256Before != audited.databaseSha256After || audited.roomAuthorized) {
+                return PreparationResult.Blocked("JSON_RESTORE_AUDIT_EVIDENCE_NOT_SAFE", "La auditoría no produjo evidencia inmutable y sin autorización.")
+            }
+            if (audited.issues.isNotEmpty()) {
+                return PreparationResult.ManualReviewRequired(audited.snapshotId, audited.issues.size, audited.issues.take(8).map {
+                    "${it.severity}: ${it.code} (${it.table} #${it.rowId})"
+                })
+            }
+            val databaseFile = validated.validatedDatabaseFile.canonicalFile
+            val workspace = validated.workspaceDirectory.canonicalFile
+            val validationRoot = File(appContext.filesDir, "recovery/validation").canonicalFile
+            if (!workspace.path.startsWith(validationRoot.path + File.separator) || databaseFile.parentFile != workspace || databaseFile.name != DATABASE_FILE_NAME || !databaseFile.isFile) {
+                return PreparationResult.Blocked("JSON_RESTORE_VALIDATED_PATH_INVALID", "La copia validada no está en la ubicación privada esperada.")
+            }
+            pendingAuthorization = PendingAuthorization(
+                snapshotId = validated.snapshotId, workspace = workspace, databaseFile = databaseFile,
+                validationReport = validated.reportFile.canonicalFile, financialReport = audited.reportFile.canonicalFile,
+                databaseSha256 = audited.databaseSha256After, roomIdentityHash = validated.roomIdentityHash,
+                sourceDatabaseFile = checkNotNull(stagedFile).canonicalFile, wasPreviouslyAuthorized = false,
+                restoredBackupJson = jsonString
+            )
+            PreparationResult.ReadyForAuthorization(validated.snapshotId, audited.recordsExamined)
+        } catch (_: Exception) {
+            pendingAuthorization = null
+            PreparationResult.Blocked("JSON_RESTORE_PREPARATION_FAILED_CLOSED", "No se pudo preparar el respaldo. La base original y las preferencias actuales permanecen sin cambios.")
+        } finally {
+            stagedDatabase?.close()
+        }
+    }
+    /**
      * Must only be called from the user's explicit confirmation action.
      * No evidence is retained across process restarts.
      */
@@ -372,8 +451,16 @@ object StrictRecoveryCoordinator {
                 pendingAuthorization = null
                 AuthorizationResult.Rejected("DATABASE_ACCESS_GATE_DENIED")
             } else {
+                val preferencesApplied = pending.restoredBackupJson?.let { backupJson ->
+                    try {
+                        BackupManager.applyRestoredPreferencesAfterAuthorization(appContext, backupJson)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                } ?: true
                 pendingAuthorization = null
-                AuthorizationResult.Authorized(databaseFile)
+                AuthorizationResult.Authorized(databaseFile, preferencesApplied)
             }
         } catch (_: Exception) {
             pendingAuthorization = null
