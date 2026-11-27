@@ -178,6 +178,65 @@ abstract class AppDatabase : RoomDatabase() {
          * This is permitted solely when no legacy database or registered active copy exists.
          * It never creates or replaces the legacy database path.
          */
+        /**
+         * Opens a pristine JSON-staging database in a unique private workspace.
+         * Unlike startup recovery, this deliberately coexists with the authorized
+         * live Room instance. It never uses the singleton, never changes the gate,
+         * and never installs the default-data callback.
+         */
+        internal fun openFreshDatabaseForIsolatedStaging(
+            context: Context,
+            databaseFile: File
+        ): AppDatabase? {
+            return try {
+                val appContext = context.applicationContext
+                val filesRoot = appContext.filesDir.canonicalFile
+                val bootstrapRootRaw = File(filesRoot, "recovery/bootstrap")
+                val workspaceRaw = databaseFile.parentFile ?: return null
+                if (java.nio.file.Files.isSymbolicLink(bootstrapRootRaw.toPath()) ||
+                    java.nio.file.Files.isSymbolicLink(workspaceRaw.toPath()) ||
+                    java.nio.file.Files.isSymbolicLink(databaseFile.toPath())
+                ) return null
+
+                val bootstrapRoot = bootstrapRootRaw.canonicalFile
+                val workspace = workspaceRaw.canonicalFile
+                val candidate = databaseFile.canonicalFile
+                val livePath = INSTANCE_PATH?.let { File(it).canonicalFile }
+                if (!workspace.path.startsWith(bootstrapRoot.path + File.separator) ||
+                    !workspace.name.matches(Regex("^[0-9a-fA-F-]{36}$")) ||
+                    candidate.parentFile != workspace ||
+                    candidate.name != "database.sqlite" ||
+                    candidate.exists() ||
+                    candidate == livePath
+                ) return null
+                if (!workspace.exists() && !workspace.mkdirs()) return null
+
+                val staged = Room.databaseBuilder(
+                    appContext,
+                    AppDatabase::class.java,
+                    candidate.absolutePath
+                ).build()
+                try {
+                    staged.openHelper.writableDatabase
+                    if (!candidate.isFile || candidate.length() <= 0L) {
+                        staged.close()
+                        candidate.delete()
+                        return null
+                    }
+                    staged
+                } catch (error: Exception) {
+                    staged.close()
+                    throw error
+                }
+            } catch (_: Exception) {
+                databaseFile.delete()
+                File(databaseFile.path + "-wal").delete()
+                File(databaseFile.path + "-shm").delete()
+                File(databaseFile.path + "-journal").delete()
+                null
+            }
+        }
+
         internal fun createFreshDatabaseForRecovery(context: Context, databaseFile: File): Boolean {
             if (hasInstance() || DatabaseAccessGate.isNormalAccessAllowed()) return false
             return try {
