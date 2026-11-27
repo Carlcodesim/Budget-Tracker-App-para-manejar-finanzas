@@ -108,4 +108,50 @@ class JsonRestoreCoordinatorTest {
             db.close()
         }
     }
+
+    @Test
+    fun legacyJsonWithoutPreferencesRestoresDataAndLeavesCurrentSettingsUntouched() {
+        val source = JSONObject().apply {
+            put("version", 1)
+            put("accounts", JSONArray().put(JSONObject().apply {
+                put("id", 301)
+                put("name", "Efectivo personal")
+                put("type", "CASH")
+                put("initialBalance", 850.0)
+                put("colorHex", "#009688")
+            }))
+            put("categories", JSONArray().put(JSONObject().apply {
+                put("id", 401)
+                put("name", "Diezmo")
+                put("iconKey", "work")
+                put("isDefault", false)
+                put("colorHex", "#3B82F6")
+                put("type", "EXPENSE")
+            }))
+            put("transactions", JSONArray())
+            put("reminders", JSONArray())
+            put("savingsGoals", JSONArray())
+            put("recurringExpenses", JSONArray())
+            put("businesses", JSONArray())
+        }.toString()
+
+        val preparation = kotlinx.coroutines.runBlocking {
+            StrictRecoveryCoordinator.prepareJsonRestore(context, source)
+        }
+
+        assertTrue("Legacy v1 backup without preferences should stage safely: $preparation",
+            preparation is StrictRecoveryCoordinator.PreparationResult.ReadyForAuthorization)
+        assertFalse("The original DB must remain untouched", original.exists())
+        assertFalse("Normal DB access must remain closed before approval",
+            DatabaseAccessGate.isNormalAccessAllowed())
+        assertEquals("A backup without settings must not reset the current cycle start day",
+            15, BudgetCycleManager.getStartDay())
+
+        val authorization = StrictRecoveryCoordinator.authorizeAfterExplicitUserConfirmation(context)
+        assertTrue("Explicit authorization should activate the validated staged copy: $authorization",
+            authorization is StrictRecoveryCoordinator.AuthorizationResult.Authorized)
+        assertEquals("Missing preferences must leave the current setting unchanged",
+            15, BudgetCycleManager.getStartDay())
+    }
+
 }
