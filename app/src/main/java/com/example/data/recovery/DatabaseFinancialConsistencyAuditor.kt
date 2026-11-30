@@ -278,6 +278,7 @@ object DatabaseFinancialConsistencyAuditor {
         }
 
         val groups = linkedMapOf<String, MutableList<Pair<TransferRow, String?>>>()
+        val legacyRows = mutableListOf<Pair<TransferRow, String?>>()
         rows.forEach { row ->
             val tokens = row.tags.orEmpty().split(',')
                 .map { it.trim() }
@@ -291,11 +292,47 @@ object DatabaseFinancialConsistencyAuditor {
                 else -> null
             }
             if (correlation == null) {
-                add(issues, Issue("transactions", row.id, "TRANSFER_WITHOUT_CORRELATION_ID",
-                    Severity.REVIEW, "Movimiento de transferencia sin identificador de correlación verificable."))
+                legacyRows += row to direction
             } else {
                 groups.getOrPut(correlation) { mutableListOf() }.add(row to direction)
             }
+        }
+
+        // Older app versions stored transfer direction tags but no correlation ID.
+        // Accept only an unambiguous mirror pair: one OUT and one IN, equal positive
+        // amount, different accounts, and timestamps within two minutes. Never
+        // rewrite tags or transaction rows; ambiguous/unmatched records stay REVIEW.
+        val legacyOut = legacyRows.filter { it.second == "OUT" }
+        val legacyIn = legacyRows.filter { it.second == "IN" }
+        val matchedLegacyIds = mutableSetOf<Long>()
+        legacyOut.forEach { outgoing ->
+            val out = outgoing.first
+            val candidates = legacyIn.filter { incoming ->
+                val input = incoming.first
+                input.id !in matchedLegacyIds &&
+                    input.accountId != out.accountId &&
+                    out.amount.isFinite() && out.amount > 0.0 &&
+                    input.amount == out.amount &&
+                    kotlin.math.abs(input.date - out.date) <= 120_000L
+            }
+            if (candidates.size == 1) {
+                val input = candidates.single().first
+                val reverseCandidates = legacyOut.filter { candidate ->
+                    val other = candidate.first
+                    other.id !in matchedLegacyIds &&
+                        other.accountId != input.accountId &&
+                        other.amount == input.amount &&
+                        kotlin.math.abs(input.date - other.date) <= 120_000L
+                }
+                if (reverseCandidates.size == 1) {
+                    matchedLegacyIds += out.id
+                    matchedLegacyIds += input.id
+                }
+            }
+        }
+        legacyRows.filter { it.first.id !in matchedLegacyIds }.forEach { unmatched ->
+            add(issues, Issue("transactions", unmatched.first.id, "TRANSFER_WITHOUT_CORRELATION_ID",
+                Severity.REVIEW, "Movimiento de transferencia sin pareja histórica inequívoca ni identificador de correlación."))
         }
 
         groups.values.forEach { pair ->
