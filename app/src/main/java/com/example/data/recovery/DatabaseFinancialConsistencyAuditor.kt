@@ -346,8 +346,40 @@ object DatabaseFinancialConsistencyAuditor {
             }
         }
         legacyRows.filter { it.first.id !in matchedLegacyIds }.forEach { unmatched ->
-            add(issues, Issue("transactions", unmatched.first.id, "TRANSFER_WITHOUT_CORRELATION_ID",
-                Severity.REVIEW, "Movimiento de transferencia sin pareja histórica inequívoca ni identificador de correlación."))
+            val row = unmatched.first
+            val direction = unmatched.second
+            val normalizedDescription = row.description.orEmpty().trim().lowercase()
+            val tokens = row.tags.orEmpty().split(',').map { it.trim() }
+            val directionSource = when {
+                tokens.any { it.equals("OUT", ignoreCase = true) } -> "TAG_OUT"
+                tokens.any { it.equals("IN", ignoreCase = true) } -> "TAG_IN"
+                normalizedDescription.startsWith("transferencia a ") -> "DESCRIPTION_OUT"
+                normalizedDescription.startsWith("transferencia desde ") -> "DESCRIPTION_IN"
+                else -> "NOT_DETECTED"
+            }
+            val compatibleCounterparts = when (direction) {
+                "OUT" -> legacyIn.count { candidate ->
+                    val other = candidate.first
+                    other.accountId != row.accountId &&
+                        row.amount.isFinite() && row.amount > 0.0 &&
+                        other.amount == row.amount &&
+                        kotlin.math.abs(other.date - row.date) <= 120_000L
+                }
+                "IN" -> legacyOut.count { candidate ->
+                    val other = candidate.first
+                    other.accountId != row.accountId &&
+                        row.amount.isFinite() && row.amount > 0.0 &&
+                        other.amount == row.amount &&
+                        kotlin.math.abs(other.date - row.date) <= 120_000L
+                }
+                else -> 0
+            }
+            val diagnostic = "Diagnóstico: type=${row.type}; direction=${direction ?: "NONE"}; " +
+                "directionSource=$directionSource; transferTag=${tokens.any { it.equals("TRANSFER", ignoreCase = true) }}; " +
+                "descriptionDirection=${normalizedDescription.startsWith("transferencia a ") || normalizedDescription.startsWith("transferencia desde ")}; " +
+                "compatibleCounterparts=$compatibleCounterparts; positiveFiniteAmount=${row.amount.isFinite() && row.amount > 0.0}."
+            add(issues, Issue("transactions", row.id, "TRANSFER_WITHOUT_CORRELATION_ID",
+                Severity.REVIEW, diagnostic))
         }
 
         groups.values.forEach { pair ->
