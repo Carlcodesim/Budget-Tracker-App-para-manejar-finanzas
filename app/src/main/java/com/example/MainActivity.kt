@@ -284,6 +284,8 @@ private fun StrictRecoveryProtectionScreen(
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(Modifier.height(16.dp))
+            Text("Build de auditoría: ${BuildConfig.AUDIT_BUILD_SHA.take(7)}", style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(6.dp))
             Text(statusMessage, style = MaterialTheme.typography.bodyMedium)
             reviewFindings.forEach { finding ->
                 Spacer(Modifier.height(6.dp))
