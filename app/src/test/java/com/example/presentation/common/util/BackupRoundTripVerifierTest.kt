@@ -79,4 +79,37 @@ class BackupRoundTripVerifierTest {
         assertFalse(result.isExact)
         assertTrue(result.mismatches.any { it.contains("faltan IDs [2]") })
     }
+
+    @Test
+    fun acceptsLegacyRecurringExpenseWhenImporterPersistsDocumentedDefaults() {
+        val source = JSONObject(payload()).apply {
+            put("recurringExpenses", JSONArray().put(
+                JSONObject()
+                    .put("id", 9)
+                    .put("title", "Diezmo")
+                    .put("amount", 1200)
+                    .put("categoryId", 3)
+                    .put("accountId", 1)
+                    .put("dayOfMonth", 30)
+                    .put("isEnabled", true)
+                    .put("autoCreate", false)
+                    .put("createdAt", 1700000000000L)
+            ))
+        }
+        val staged = JSONObject(source.toString()).apply {
+            put("recurringExpenses", JSONArray().put(
+                JSONObject(source.getJSONArray("recurringExpenses").getJSONObject(0).toString())
+                    .put("frequency", "MONTHLY")
+                    .put("anchorDate", 0)
+                    .put("nextDueDate", 0)
+            ))
+        }
+
+        val result = BackupRoundTripVerifier.verify(source.toString(), staged.toString())
+
+        assertTrue(result.isExact)
+        assertEquals(1, result.expectedRecordCount - 4)
+        assertTrue(result.mismatches.isEmpty())
+    }
+
 }
