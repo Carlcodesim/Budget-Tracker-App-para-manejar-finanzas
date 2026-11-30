@@ -195,7 +195,7 @@ object StrictRecoveryCoordinator {
                     snapshotId = audited.snapshotId,
                     issueCount = audited.issues.size,
                     sampleFindings = audited.issues.take(8).map {
-                        "${it.severity}: ${it.code} (${it.table} #${it.rowId})"
+                        "${it.severity}: ${it.code} (${it.table} #${it.rowId}) — ${it.explanation}"
                     }
                 )
             }
@@ -337,7 +337,7 @@ object StrictRecoveryCoordinator {
                 return PreparationResult.ManualReviewRequired(
                     audited.snapshotId,
                     audited.issues.size,
-                    audited.issues.take(8).map { "${it.severity}: ${it.code} (${it.table} #${it.rowId})" }
+                    audited.issues.take(8).map { "${it.severity}: ${it.code} (${it.table} #${it.rowId}) — ${it.explanation}" }
                 )
             }
 
