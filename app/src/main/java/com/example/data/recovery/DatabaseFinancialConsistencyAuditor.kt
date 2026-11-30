@@ -274,9 +274,20 @@ object DatabaseFinancialConsistencyAuditor {
                     tags = if (cursor.isNull(5)) null else cursor.getString(5),
                     description = if (cursor.isNull(6)) null else cursor.getString(6)
                 )
+                val tagTokens = row.tags.orEmpty().split(',').map { it.trim() }
+                // Business-linked movements can have legacy descriptions such as
+                // "Transferencia desde ...", but they are ordinary INCOME/EXPENSE
+                // records. A BIZ_* tag is authoritative business context and must
+                // take precedence over transfer-like wording or correlation tokens.
+                val isBusinessLinked = tagTokens.any {
+                    it.startsWith("BIZ_", ignoreCase = true)
+                }
+                if (isBusinessLinked) continue
+
                 val normalizedDescription = row.description.orEmpty().trim().lowercase()
-                val hasTransferTag = row.tags.orEmpty().split(',')
-                    .any { it.trim().equals("TRANSFER", ignoreCase = true) }
+                val hasTransferTag = tagTokens.any {
+                    it.equals("TRANSFER", ignoreCase = true)
+                }
                 val isLegacyDescription = normalizedDescription.startsWith("transferencia a ") ||
                     normalizedDescription.startsWith("transferencia desde ")
                 if (row.type.equals("TRANSFER", ignoreCase = true) ||
