@@ -54,6 +54,7 @@ object DatabaseFinancialConsistencyAuditor {
     private data class TransferRow(
         val id: Long,
         val amount: Double,
+        val type: String,
         val date: Long,
         val accountId: Long,
         val tags: String?,
@@ -256,24 +257,33 @@ object DatabaseFinancialConsistencyAuditor {
 
     private fun inspectTransferPairs(db: SQLiteDatabase, issues: MutableList<Issue>) {
         val rows = mutableListOf<TransferRow>()
+        // Read every transaction and classify transfer candidates in Kotlin.
+        // This avoids relying on SQLite LIKE/collation behavior for historical
+        // descriptions and ensures legacy EXPENSE/INCOME mirror rows are examined.
         db.rawQuery(
-            """SELECT id, amount, date, accountId, tags, description
-               FROM transactions
-               WHERE type = 'TRANSFER'
-                  OR upper(coalesce(tags, '')) LIKE '%TRANSFER%'
-                  OR lower(coalesce(description, '')) LIKE 'transferencia a%'
-                  OR lower(coalesce(description, '')) LIKE 'transferencia desde%'""".trimIndent(),
+            "SELECT id, amount, type, date, accountId, tags, description FROM transactions",
             null
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                rows += TransferRow(
+                val row = TransferRow(
                     id = cursor.getLong(0),
                     amount = cursor.getDouble(1),
-                    date = cursor.getLong(2),
-                    accountId = cursor.getLong(3),
-                    tags = if (cursor.isNull(4)) null else cursor.getString(4),
-                    description = if (cursor.isNull(5)) null else cursor.getString(5)
+                    type = cursor.getString(2),
+                    date = cursor.getLong(3),
+                    accountId = cursor.getLong(4),
+                    tags = if (cursor.isNull(5)) null else cursor.getString(5),
+                    description = if (cursor.isNull(6)) null else cursor.getString(6)
                 )
+                val normalizedDescription = row.description.orEmpty().trim().lowercase()
+                val hasTransferTag = row.tags.orEmpty().split(',')
+                    .any { it.trim().equals("TRANSFER", ignoreCase = true) }
+                val isLegacyDescription = normalizedDescription.startsWith("transferencia a ") ||
+                    normalizedDescription.startsWith("transferencia desde ")
+                if (row.type.equals("TRANSFER", ignoreCase = true) ||
+                    hasTransferTag || isLegacyDescription
+                ) {
+                    rows += row
+                }
             }
         }
 
