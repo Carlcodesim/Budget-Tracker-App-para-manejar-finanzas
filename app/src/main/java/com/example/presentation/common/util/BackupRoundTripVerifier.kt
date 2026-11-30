@@ -68,7 +68,8 @@ object BackupRoundTripVerifier {
             }
 
             (expectedById.keys intersect actualById.keys).sorted().forEach { id ->
-                if (!jsonValuesEqual(expectedById.getValue(id), actualById.getValue(id))) {
+                val expectedRecord = normalizeLegacyDefaults(collection, expectedById.getValue(id))
+                if (!jsonValuesEqual(expectedRecord, actualById.getValue(id))) {
                     mismatches += "$collection#$id: uno o más campos no coinciden"
                 }
             }
@@ -80,6 +81,28 @@ object BackupRoundTripVerifier {
             actualRecordCount = actualTotal,
             mismatches = mismatches
         )
+    }
+
+    /**
+     * Version-1 backups created before recurring schedules were configurable do not
+     * contain these fields. The importer intentionally supplies these exact defaults,
+     * which the next export persists. Compare against that semantic representation
+     * rather than rejecting an otherwise lossless legacy restore.
+     */
+    private fun normalizeLegacyDefaults(collection: String, source: JSONObject): JSONObject {
+        val normalized = JSONObject(source.toString())
+        if (collection == "recurringExpenses") {
+            if (!normalized.has("frequency") || normalized.isNull("frequency")) {
+                normalized.put("frequency", "MONTHLY")
+            }
+            if (!normalized.has("anchorDate") || normalized.isNull("anchorDate")) {
+                normalized.put("anchorDate", 0L)
+            }
+            if (!normalized.has("nextDueDate") || normalized.isNull("nextDueDate")) {
+                normalized.put("nextDueDate", 0L)
+            }
+        }
+        return normalized
     }
 
     private fun indexById(records: JSONArray): Map<Long, JSONObject>? {
