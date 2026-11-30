@@ -174,6 +174,33 @@ class DatabaseFinancialConsistencyAuditorTest {
 
 
     @Test
+    fun acceptsUnambiguousLegacyTransferPairWithoutCorrelationId() {
+        createRoomFixture(original)
+        insertValidRows(original)
+        val writeDb = SQLiteDatabase.openDatabase(original.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(2, 300, 'TRANSFER', 1, 'Transferencia a Cuenta B', 2000, 1, 'TRANSFER,OUT')"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(3, 300, 'TRANSFER', 1, 'Transferencia desde Cuenta A', 2010, 2, 'TRANSFER,IN')"
+            )
+        } finally {
+            writeDb.close()
+        }
+
+        val validated = validatedWorkspace()
+        val result = DatabaseFinancialConsistencyAuditor.audit(context, validated)
+
+        assertTrue("Expected completed audit, got $result", result is DatabaseFinancialConsistencyAuditor.Result.Completed)
+        val completed = result as DatabaseFinancialConsistencyAuditor.Result.Completed
+        assertFalse(completed.issues.any { it.code == "TRANSFER_WITHOUT_CORRELATION_ID" })
+        assertFalse(completed.issues.any { it.code == "TRANSFER_CORRELATION_PAIR_INCOMPLETE_OR_INCONSISTENT" })
+        assertFalse(completed.roomAuthorized)
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+    }
+
+    @Test
     fun changedValidationCopyIsRejectedBeforeAudit() {
         createRoomFixture(original)
         insertValidRows(original)
