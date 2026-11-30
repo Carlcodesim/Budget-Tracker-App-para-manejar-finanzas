@@ -286,9 +286,14 @@ object DatabaseFinancialConsistencyAuditor {
                 ?.substringAfter(':')
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
+            val descriptionDirection = row.description.orEmpty().trim().lowercase()
             val direction = when {
                 tokens.any { it.equals("OUT", ignoreCase = true) } -> "OUT"
                 tokens.any { it.equals("IN", ignoreCase = true) } -> "IN"
+                // Legacy versions represented transfer direction in the description
+                // and sometimes stored the two sides as EXPENSE/INCOME.
+                descriptionDirection.startsWith("transferencia a ") -> "OUT"
+                descriptionDirection.startsWith("transferencia desde ") -> "IN"
                 else -> null
             }
             if (correlation == null) {
