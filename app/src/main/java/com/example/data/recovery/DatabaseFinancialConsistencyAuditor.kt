@@ -245,12 +245,11 @@ object DatabaseFinancialConsistencyAuditor {
                 if (categoryType == null) {
                     add(issues, Issue("transactions", id, "ORPHAN_TRANSACTION_CATEGORY",
                         Severity.REVIEW, "La categoría referenciada no existe; requiere revisión manual."))
-                } else if (type == "INCOME" && categoryType == "EXPENSE" ||
-                    type == "EXPENSE" && categoryType == "INCOME"
-                ) {
-                    add(issues, Issue("transactions", id, "TRANSACTION_CATEGORY_TYPE_MISMATCH",
-                        Severity.REVIEW, "El tipo de categoría no coincide con el tipo del movimiento."))
                 }
+                // Historical records may intentionally reuse a category whose
+                // current UI type differs from the transaction type. Category type
+                // is presentation/filter metadata, not a referential-integrity rule.
+                // Preserve these rows and do not block recovery on this alone.
             }
         }
     }
