@@ -25,6 +25,7 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    buildConfigField("String", "AUDIT_BUILD_SHA", "\"${System.getenv(\"GITHUB_SHA\") ?: \"local\"}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
