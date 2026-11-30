@@ -260,6 +260,7 @@ object DatabaseFinancialConsistencyAuditor {
 
     private fun inspectTransferPairs(db: SQLiteDatabase, issues: MutableList<Issue>) {
         val rows = mutableListOf<TransferRow>()
+        val businessCounterparts = mutableListOf<Pair<TransferRow, String>>()
         // Read every transaction and classify transfer candidates in Kotlin.
         // This avoids relying on SQLite LIKE/collation behavior for historical
         // descriptions and ensures legacy EXPENSE/INCOME mirror rows are examined.
@@ -282,7 +283,22 @@ object DatabaseFinancialConsistencyAuditor {
                 // string array. Match the explicit BIZ_<id> marker in either format.
                 // Business-linked movements are ordinary INCOME/EXPENSE records even
                 // when descriptions or correlation-looking tokens resemble transfers.
-                if (hasBusinessLinkTag(row.tags)) continue
+                if (hasBusinessLinkTag(row.tags)) {
+                    val businessDescription = row.description.orEmpty().trim().lowercase()
+                    val businessDirection = when {
+                        businessDescription.startsWith("transferencia a ") -> "OUT"
+                        businessDescription.startsWith("transferencia desde ") -> "IN"
+                        else -> null
+                    }
+                    // A business-linked INCOME/EXPENSE row is not itself a transfer,
+                    // but may be the historical mirror of a correlated TRANSFER row.
+                    if (row.type.equals("INCOME", ignoreCase = true) ||
+                        row.type.equals("EXPENSE", ignoreCase = true)
+                    ) {
+                        if (businessDirection != null) businessCounterparts += row to businessDirection
+                    }
+                    continue
+                }
 
                 val normalizedDescription = row.description.orEmpty().trim().lowercase()
                 val hasTransferTag = tagTokens.any {
@@ -394,6 +410,32 @@ object DatabaseFinancialConsistencyAuditor {
         }
 
         groups.values.forEach { pair ->
+            // Some historical business movements were saved as a correlated TRANSFER
+            // on one side and a BIZ-tagged INCOME/EXPENSE mirror on the other. Keep
+            // the business row out of transfer classification, but accept it as the
+            // sole counterpart only when direction, amount, account and timestamp
+            // identify exactly one unambiguous mirror.
+            if (pair.size == 1) {
+                val correlated = pair.single()
+                val transfer = correlated.first
+                val expectedBusinessDirection = when (correlated.second) {
+                    "OUT" -> "IN"
+                    "IN" -> "OUT"
+                    else -> null
+                }
+                val businessMatches = if (expectedBusinessDirection == null) emptyList() else {
+                    businessCounterparts.filter { candidate ->
+                        val businessRow = candidate.first
+                        candidate.second == expectedBusinessDirection &&
+                            businessRow.accountId != transfer.accountId &&
+                            transfer.amount.isFinite() && transfer.amount > 0.0 &&
+                            businessRow.amount == transfer.amount &&
+                            businessRow.date == transfer.date
+                    }
+                }
+                if (businessMatches.size == 1) return@forEach
+            }
+
             val outgoing = pair.filter { it.second == "OUT" }
             val incoming = pair.filter { it.second == "IN" }
             val validPair = pair.size == 2 &&
