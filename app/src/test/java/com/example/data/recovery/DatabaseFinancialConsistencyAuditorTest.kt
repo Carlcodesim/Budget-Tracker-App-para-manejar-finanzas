@@ -201,6 +201,54 @@ class DatabaseFinancialConsistencyAuditorTest {
     }
 
     @Test
+    fun recognizesLegacyDescriptionDirectedPairsAndKeepsUnequalAmountsForReview() {
+        createRoomFixture(original)
+        insertValidRows(original)
+        val writeDb = SQLiteDatabase.openDatabase(original.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            writeDb.execSQL("INSERT INTO accounts(id, name, type, initialBalance, colorHex) VALUES(2, 'Ahorro', 'BANK', 0, '#0000FF')")
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(2, 50, 'EXPENSE', 1, 'Transferencia a Cuenta Banreservas ahorro - prueba', 2000, 1, NULL)"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(3, 50, 'INCOME', 1, 'Transferencia desde efectivo personal - prueba', 2022, 2, NULL)"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(4, 7200, 'TRANSFER', 1, 'Transferencia a efectivo personal - casa', 3000, 1, NULL)"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(5, 7200, 'INCOME', 1, 'Transferencia desde Tarjeta de Ahorro Popular - casa', 3024, 2, NULL)"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(6, 775, 'TRANSFER', 1, 'Transferencia a efectivo personal - parcial', 4000, 1, 'TRANSFER,OUT')"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(7, 500, 'TRANSFER', 1, 'Transferencia desde Tarjeta de Ahorro Popular - parcial', 4016, 2, 'TRANSFER,IN')"
+            )
+        } finally {
+            writeDb.close()
+        }
+
+        val validated = validatedWorkspace()
+        val result = DatabaseFinancialConsistencyAuditor.audit(context, validated)
+
+        assertTrue("Expected completed audit, got $result", result is DatabaseFinancialConsistencyAuditor.Result.Completed)
+        val completed = result as DatabaseFinancialConsistencyAuditor.Result.Completed
+        val unmatchedIds = completed.issues
+            .filter { it.code == "TRANSFER_WITHOUT_CORRELATION_ID" }
+            .map { it.rowId }
+            .toSet()
+        assertFalse(2L in unmatchedIds)
+        assertFalse(3L in unmatchedIds)
+        assertFalse(4L in unmatchedIds)
+        assertFalse(5L in unmatchedIds)
+        assertTrue(6L in unmatchedIds)
+        assertTrue(7L in unmatchedIds)
+        assertFalse(completed.roomAuthorized)
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+    }
+
+    @Test
     fun changedValidationCopyIsRejectedBeforeAudit() {
         createRoomFixture(original)
         insertValidRows(original)
