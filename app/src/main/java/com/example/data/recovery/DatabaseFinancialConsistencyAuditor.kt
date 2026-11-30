@@ -255,6 +255,9 @@ object DatabaseFinancialConsistencyAuditor {
         }
     }
 
+    private fun hasBusinessLinkTag(tags: String?): Boolean =
+        Regex("""(?i)BIZ_[A-Z0-9_-]+""").containsMatchIn(tags.orEmpty())
+
     private fun inspectTransferPairs(db: SQLiteDatabase, issues: MutableList<Issue>) {
         val rows = mutableListOf<TransferRow>()
         // Read every transaction and classify transfer candidates in Kotlin.
@@ -275,14 +278,11 @@ object DatabaseFinancialConsistencyAuditor {
                     description = if (cursor.isNull(6)) null else cursor.getString(6)
                 )
                 val tagTokens = row.tags.orEmpty().split(',').map { it.trim() }
-                // Business-linked movements can have legacy descriptions such as
-                // "Transferencia desde ...", but they are ordinary INCOME/EXPENSE
-                // records. A BIZ_* tag is authoritative business context and must
-                // take precedence over transfer-like wording or correlation tokens.
-                val isBusinessLinked = tagTokens.any {
-                    it.startsWith("BIZ_", ignoreCase = true)
-                }
-                if (isBusinessLinked) continue
+                // Tags may be stored as a comma-separated string or as a JSON-encoded
+                // string array. Match the explicit BIZ_<id> marker in either format.
+                // Business-linked movements are ordinary INCOME/EXPENSE records even
+                // when descriptions or correlation-looking tokens resemble transfers.
+                if (hasBusinessLinkTag(row.tags)) continue
 
                 val normalizedDescription = row.description.orEmpty().trim().lowercase()
                 val hasTransferTag = tagTokens.any {
