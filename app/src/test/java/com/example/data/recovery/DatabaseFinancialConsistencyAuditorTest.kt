@@ -290,6 +290,72 @@ class DatabaseFinancialConsistencyAuditorTest {
     }
 
     @Test
+    fun businessTaggedIncomeAndExpenseAreNotMisclassifiedAsTransfers() {
+        createRoomFixture(original)
+        insertValidRows(original)
+        val writeDb = SQLiteDatabase.openDatabase(original.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            writeDb.execSQL("INSERT INTO accounts(id, name, type, initialBalance, colorHex) VALUES(2, 'Cuenta negocio', 'BANK', 0, '#0000FF')")
+            // Legacy business movement: separate expense and income records.
+            // Transfer-like descriptions and a correlation-looking token must not
+            // override the explicit BIZ_* business association.
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(313, 800, 'EXPENSE', 1, 'Transferencia a caja del negocio', 5000, 1, 'BIZ_1,Negocio,CORR:business-movement')"
+            )
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(314, 800, 'INCOME', 1, 'Transferencia desde caja del negocio', 5000, 2, 'BIZ_1,Negocio,CORR:business-movement')"
+            )
+        } finally {
+            writeDb.close()
+        }
+
+        val validated = validatedWorkspace()
+        val validatedHashBeforeAudit = sha256(validated.validatedDatabaseFile)
+        val result = DatabaseFinancialConsistencyAuditor.audit(context, validated)
+
+        assertTrue("Expected completed audit, got $result", result is DatabaseFinancialConsistencyAuditor.Result.Completed)
+        val completed = result as DatabaseFinancialConsistencyAuditor.Result.Completed
+        assertFalse(completed.issues.any {
+            it.rowId == 313L || it.rowId == 314L
+        })
+        assertFalse(completed.issues.any {
+            it.code == "TRANSFER_WITHOUT_CORRELATION_ID" ||
+                it.code == "TRANSFER_CORRELATION_PAIR_INCOMPLETE_OR_INCONSISTENT"
+        })
+        assertEquals(validatedHashBeforeAudit, sha256(validated.validatedDatabaseFile))
+        assertEquals(completed.databaseSha256Before, completed.databaseSha256After)
+        assertTrue(completed.databaseUnchanged)
+        assertFalse(completed.roomAuthorized)
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+
+        val readBack = SQLiteDatabase.openDatabase(
+            validated.validatedDatabaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            readBack.rawQuery(
+                "SELECT id, amount, type, tags FROM transactions WHERE id IN (313, 314) ORDER BY id",
+                null
+            ).use { cursor ->
+                assertEquals(2, cursor.count)
+                assertTrue(cursor.moveToFirst())
+                assertEquals(313L, cursor.getLong(0))
+                assertEquals(800.0, cursor.getDouble(1), 0.0)
+                assertEquals("EXPENSE", cursor.getString(2))
+                assertTrue(cursor.getString(3).contains("BIZ_1"))
+                assertTrue(cursor.moveToNext())
+                assertEquals(314L, cursor.getLong(0))
+                assertEquals(800.0, cursor.getDouble(1), 0.0)
+                assertEquals("INCOME", cursor.getString(2))
+                assertTrue(cursor.getString(3).contains("BIZ_1"))
+            }
+        } finally {
+            readBack.close()
+        }
+    }
+
+    @Test
     fun changedValidationCopyIsRejectedBeforeAudit() {
         createRoomFixture(original)
         insertValidRows(original)
