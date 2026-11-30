@@ -134,6 +134,45 @@ class DatabaseFinancialConsistencyAuditorTest {
         }
     }
 
+
+    @Test
+    fun preservesHistoricalIncomeUsingExpenseCategoryWithoutMismatchFinding() {
+        createRoomFixture(original)
+        insertValidRows(original)
+        val writeDb = SQLiteDatabase.openDatabase(original.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            writeDb.execSQL(
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(2, 125, 'INCOME', 1, 'Ingreso histórico', 2000, 1, NULL)"
+            )
+        } finally {
+            writeDb.close()
+        }
+        val validated = validatedWorkspace()
+        val result = DatabaseFinancialConsistencyAuditor.audit(context, validated)
+
+        assertTrue("Expected completed audit, got $result", result is DatabaseFinancialConsistencyAuditor.Result.Completed)
+        val completed = result as DatabaseFinancialConsistencyAuditor.Result.Completed
+        assertFalse(completed.issues.any { it.code == "TRANSACTION_CATEGORY_TYPE_MISMATCH" })
+        val readBack = SQLiteDatabase.openDatabase(
+            validated.validatedDatabaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            readBack.rawQuery("SELECT amount, type, categoryId FROM transactions WHERE id = 2", null).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(125.0, cursor.getDouble(0), 0.0)
+                assertEquals("INCOME", cursor.getString(1))
+                assertEquals(1L, cursor.getLong(2))
+            }
+        } finally {
+            readBack.close()
+        }
+        assertFalse(DatabaseAccessGate.isNormalAccessAllowed())
+        assertFalse(completed.roomAuthorized)
+    }
+
+
     @Test
     fun changedValidationCopyIsRejectedBeforeAudit() {
         createRoomFixture(original)
