@@ -300,7 +300,7 @@ class DatabaseFinancialConsistencyAuditorTest {
             // Transfer-like descriptions and a correlation-looking token must not
             // override the explicit BIZ_* business association.
             writeDb.execSQL(
-                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(313, 800, 'EXPENSE', 1, 'Transferencia a caja del negocio', 5000, 1, 'BIZ_1,Negocio,CORR:business-movement')"
+                "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(313, 800, 'EXPENSE', 1, 'Transferencia a caja del negocio', 5000, 1, '[\"BIZ_1\",\"Negocio\",\"CORR:business-movement\"]')"
             )
             writeDb.execSQL(
                 "INSERT INTO transactions(id, amount, type, categoryId, description, date, accountId, tags) VALUES(314, 800, 'INCOME', 1, 'Transferencia desde caja del negocio', 5000, 2, 'BIZ_1,Negocio,CORR:business-movement')"
