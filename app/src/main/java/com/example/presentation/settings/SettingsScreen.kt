@@ -26,6 +26,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,8 @@ import com.example.presentation.common.components.GoogleWalletLogoIcon
 import com.example.presentation.common.components.ConfirmDeleteDialog
 import com.example.presentation.common.util.IconHelper
 import com.example.presentation.common.util.BackupManager
+import com.example.data.recovery.JsonRestoreStagingCoordinator
+import com.example.data.recovery.JsonRestoreHandoff
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.FileDownload
@@ -181,18 +185,36 @@ fun SettingsScreen(
         if (uri != null) {
             coroutineScope.launch {
                 try {
-                    val inputStream = context.contentResolver.openInputStream(uri)
-                    val jsonString = inputStream?.bufferedReader()?.use { it.readText() }
-                    if (!jsonString.isNullOrEmpty()) {
-                        val db = (context.applicationContext as com.example.BudgetTrackerApp).appContainer.database
-                        val count = BackupManager.importBackupFromJson(context, db, jsonString)
-                        lastBackupTimestamp = BackupManager.getLastBackupTimestamp(context)
-                        snackbarHostState.showSnackbar("¡Restauración exitosa! Se restauraron $count registros.")
-                    } else {
-                        snackbarHostState.showSnackbar("El archivo seleccionado está vacío.")
+                    val jsonString = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                            ?: throw IllegalStateException("No se pudo leer el archivo seleccionado.")
+                    }
+                    val staged = withContext(Dispatchers.IO) {
+                        JsonRestoreStagingCoordinator.stage(context, jsonString)
+                    }
+                    when (staged) {
+                        is JsonRestoreStagingCoordinator.Result.Staged -> {
+                            val saved = JsonRestoreHandoff.save(context, staged.stagingId)
+                            if (saved) {
+                                snackbarHostState.showSnackbar(
+                                    "Respaldo preparado y verificado (${staged.recordsVerified} registros). Cierra y vuelve a abrir la app para ejecutar la auditoría aislada. Todavía no se ha restaurado nada."
+                                )
+                            } else {
+                                snackbarHostState.showSnackbar(
+                                    "El respaldo se preparó, pero no se pudo guardar el aviso de recuperación. No reinicies la app; la base activa sigue intacta."
+                                )
+                            }
+                        }
+                        is JsonRestoreStagingCoordinator.Result.Blocked -> {
+                            snackbarHostState.showSnackbar(
+                                "Respaldo no preparado (${staged.reasonCode}). ${staged.message}"
+                            )
+                        }
                     }
                 } catch (e: Exception) {
-                    snackbarHostState.showSnackbar("Error al restaurar: ${e.localizedMessage}")
+                    snackbarHostState.showSnackbar(
+                        "No se pudo leer o preparar el respaldo. La base activa no fue modificada."
+                    )
                 }
             }
         }
@@ -1208,14 +1230,13 @@ fun SettingsScreen(
                         Text("Crear Respaldo Completo (JSON)", fontWeight = FontWeight.Bold)
                     }
 
-                    // Botón 2: Restaurar datos desde archivo JSON
                     OutlinedButton(
                         onClick = {
                             try {
-                                importJsonLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                importJsonLauncher.launch(arrayOf("application/json", "text/json", "text/plain"))
                             } catch (e: Exception) {
                                 coroutineScope.launch {
-                                    snackbarHostState.showSnackbar("Error al abrir selector de archivos: ${e.localizedMessage}")
+                                    snackbarHostState.showSnackbar("No se pudo abrir el selector de respaldos.")
                                 }
                             }
                         },
@@ -1227,7 +1248,7 @@ fun SettingsScreen(
                     ) {
                         Icon(imageVector = Icons.Default.FileDownload, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Restaurar Datos desde Respaldo (JSON)", fontWeight = FontWeight.Bold)
+                        Text("Preparar Restauración desde JSON", fontWeight = FontWeight.Bold)
                     }
 
                     // Botón 3: Exportar Historial en CSV
@@ -1442,7 +1463,7 @@ private fun BudgetCycleSettingsCard(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "Si cobras los días 15 y 30, configurar el día 30 agrupa el sueldo de fin de mes junto a los gastos que cubre en la primera quincena del mes siguiente, resolviendo los falsos déficits contables.",
+                            text = "El día 30 es un corte fijo. Si cobras el último día natural de cada mes, elige el día 31: se ajusta automáticamente a febrero y a los meses de 30 días.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
                         )
@@ -1506,7 +1527,7 @@ private fun BudgetCycleSettingsCard(
                 val presets = listOf(
                     1 to "Día 1\n(Mes cal.)",
                     15 to "Día 15\n(Quincena)",
-                    30 to "Día 30\n(Fin de mes)",
+                    30 to "Día 30\n(Corte fijo)",
                     25 to "Día 25\n(Habitual)"
                 )
                 presets.forEach { (day, label) ->
@@ -1607,7 +1628,12 @@ private fun CycleStartDayDialog(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = if (selectedDay == 1) "Mes calendario tradicional (1 al fin de mes)" else "El ciclo iniciará cada día $selectedDay",
+                            text = when (selectedDay) {
+                                1 -> "Mes calendario tradicional (1 al fin de mes)"
+                                30 -> "Corte fijo día 30; febrero se ajusta al último día."
+                                31 -> "Corte día 31; los meses cortos se ajustan al último día."
+                                else -> "El ciclo iniciará cada día $selectedDay"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
